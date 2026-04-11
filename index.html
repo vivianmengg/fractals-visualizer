@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>fractal explorer</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #faf9f5;
+      font-family: 'Georgia', serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #header {
+      padding: 12px 28px 10px;
+      border-bottom: 1px solid #e8e4de;
+      display: flex;
+      align-items: baseline;
+      gap: 20px;
+      flex-shrink: 0;
+    }
+    #title  { font-size: 17px; color: #333; font-style: italic; }
+    #formula { font-size: 13px; color: #999; font-style: italic; }
+    #cDisplay { font-size: 13px; color: #555; font-family: monospace; margin-left: auto; }
+
+    #top-panels {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    .panel {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+    .panel + .panel { border-left: 2px solid #b8b2aa; }
+    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    #overlayCanvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+    }
+    .panel-label {
+      position: absolute;
+      top: 14px; left: 18px;
+      font-size: 13px;
+      font-style: italic;
+      color: rgba(255,255,255,0.55);
+      pointer-events: none;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.5);
+    }
+
+    /* Bottom slice panel */
+    #slice-panel {
+      flex-shrink: 0;
+      height: 100px;
+      border-top: 2px solid #b8b2aa;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    #sliceCanvas {
+      flex: 1;
+      display: block;
+      width: 100%;
+      cursor: crosshair;
+    }
+    #slice-footer {
+      height: 22px;
+      display: flex;
+      align-items: center;
+      padding: 0 14px;
+      background: #faf9f5;
+      border-top: 1px solid #e8e4de;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    #sliceLabel {
+      font-size: 11px;
+      color: #aaa;
+      font-style: italic;
+    }
+    #sliceNote {
+      font-size: 11px;
+      color: #c88228;
+      font-style: italic;
+    }
+    #hint {
+      display: none; /* using slice-footer instead */
+    }
+  </style>
+</head>
+<body>
+
+<div id="header">
+  <div id="title">fractal explorer</div>
+  <div id="formula">z → z² + c</div>
+  <div id="cDisplay">hover over the Mandelbrot set →</div>
+</div>
+
+<div id="top-panels">
+  <div class="panel" id="leftPanel">
+    <canvas id="mc"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <div class="panel-label">Mandelbrot set</div>
+  </div>
+  <div class="panel" id="rightPanel">
+    <canvas id="jc"></canvas>
+    <div class="panel-label" id="juliaLabel">Julia set · c = —</div>
+  </div>
+</div>
+
+<div id="slice-panel">
+  <canvas id="sliceCanvas"></canvas>
+  <div id="slice-footer">
+    <div id="sliceLabel">cross-section of Mandelbrot at im(c) = 0.000</div>
+    <div id="sliceNote"></div>
+  </div>
+</div>
+
+<script>
+const mc  = document.getElementById('mc');
+const jc  = document.getElementById('jc');
+const sc  = document.getElementById('sliceCanvas');
+const ov  = document.getElementById('overlayCanvas');
+const mctx = mc.getContext('2d');
+const jctx = jc.getContext('2d');
+const sctx = sc.getContext('2d');
+const octx = ov.getContext('2d');
+
+const MAX_ITER = 100;
+
+// --- View state ---
+let mView = { reMin: -2.5, reMax: 1.0,  imMin: -1.25, imMax: 1.25 };
+let jView = { reMin: -2.0, reMax: 2.0,  imMin: -2.0,  imMax: 2.0  };
+let c = { re: -0.7269, im: 0.1889 };
+
+// --- Palette: cycles navy → amber → coral → cream ---
+const PALETTE_SIZE = 512;
+const palette = (() => {
+  const p = new Uint8ClampedArray(PALETTE_SIZE * 3);
+  for (let i = 0; i < PALETTE_SIZE; i++) {
+    const t = i / PALETTE_SIZE;
+    let r, g, b;
+    if (t < 0.25) {
+      const s = t / 0.25;
+      r = 42  + s*158; g = 61  + s*69;  b = 143 - s*103;
+    } else if (t < 0.5) {
+      const s = (t-0.25)/0.25;
+      r = 200 + s*24;  g = 130 - s*16;  b = 40  + s*98;
+    } else if (t < 0.75) {
+      const s = (t-0.5)/0.25;
+      r = 224 + s*26;  g = 114 + s*135; b = 138 + s*107;
+    } else {
+      const s = (t-0.75)/0.25;
+      r = 250 - s*208; g = 249 - s*188; b = 245 - s*102;
+    }
+    p[i*3]=Math.round(r); p[i*3+1]=Math.round(g); p[i*3+2]=Math.round(b);
+  }
+  return p;
+})();
+
+function smoothIter(zRe, zIm, cRe, cIm) {
+  let re = zRe, im = zIm;
+  for (let i = 0; i < MAX_ITER; i++) {
+    const re2 = re*re, im2 = im*im;
+    if (re2 + im2 > 256) return i - Math.log2(0.5 * Math.log(re2 + im2));
+    im = 2*re*im + cIm;
+    re = re2 - im2 + cRe;
+  }
+  return -1;
+}
+
+function getColor(smooth) {
+  if (smooth < 0) return [12, 18, 72];
+  const idx = (Math.floor(smooth * 6) % PALETTE_SIZE) * 3;
+  return [palette[idx], palette[idx+1], palette[idx+2]];
+}
+
+// --- Render full 2D panel ---
+function render2D(canvas, ctx, view, isMandelbrot) {
+  const W = canvas.width, H = canvas.height;
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  const rR = view.reMax - view.reMin, iR = view.imMax - view.imMin;
+  for (let py = 0; py < H; py++) {
+    const im = view.imMax - (py/H)*iR;
+    for (let px = 0; px < W; px++) {
+      const re = view.reMin + (px/W)*rR;
+      const smooth = isMandelbrot
+        ? smoothIter(0, 0, re, im)
+        : smoothIter(re, im, c.re, c.im);
+      const [r,g,b] = getColor(smooth);
+      const idx = (py*W+px)*4;
+      d[idx]=r; d[idx+1]=g; d[idx+2]=b; d[idx+3]=255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// --- Render 1D slice: Mandelbrot cross-section at current im(c) ---
+function renderSlice() {
+  const W = sc.width, H = sc.height;
+  const img = sctx.createImageData(W, H);
+  const d = img.data;
+  const rR = mView.reMax - mView.reMin;
+  const cIm = c.im;
+
+  for (let px = 0; px < W; px++) {
+    const cRe = mView.reMin + (px/W)*rR;
+    const smooth = smoothIter(0, 0, cRe, cIm);
+    const [r,g,b] = getColor(smooth);
+    for (let py = 0; py < H; py++) {
+      const idx = (py*W+px)*4;
+      d[idx]=r; d[idx+1]=g; d[idx+2]=b; d[idx+3]=255;
+    }
+  }
+  sctx.putImageData(img, 0, 0);
+
+  // Vertical line at current c.re
+  const cpx = (c.re - mView.reMin) / rR * W;
+  sctx.save();
+  sctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  sctx.lineWidth = 1.5;
+  sctx.setLineDash([4,4]);
+  sctx.beginPath(); sctx.moveTo(cpx, 0); sctx.lineTo(cpx, H); sctx.stroke();
+  sctx.setLineDash([]);
+  sctx.restore();
+
+  // Axis tick labels along the top edge
+  sctx.save();
+  sctx.fillStyle = 'rgba(255,255,255,0.45)';
+  sctx.font = '11px Georgia';
+  sctx.textAlign = 'center';
+  for (let v = Math.ceil(mView.reMin); v <= Math.floor(mView.reMax); v++) {
+    const lpx = (v - mView.reMin) / rR * W;
+    if (lpx > 15 && lpx < W-15) sctx.fillText(v, lpx, 14);
+  }
+  sctx.restore();
+
+  // Update footer labels
+  const imLabel = Math.abs(c.im) < 0.001 ? '0' : c.im.toFixed(3);
+  document.getElementById('sliceLabel').textContent =
+    `cross-section of Mandelbrot · im(c) = ${imLabel}`;
+  document.getElementById('sliceNote').textContent =
+    Math.abs(c.im) < 0.01 ? '← this is your number line' : '';
+}
+
+// --- Overlays on dedicated overlay canvas (never stacks up) ---
+function drawMandelbrotOverlays() {
+  const W = ov.width, H = ov.height;
+  octx.clearRect(0, 0, W, H);
+
+  const slicePy = (mView.imMax - c.im) / (mView.imMax - mView.imMin) * H;
+  octx.save();
+  octx.strokeStyle = 'rgba(255,255,255,0.2)';
+  octx.lineWidth = 1;
+  octx.beginPath(); octx.moveTo(0, slicePy); octx.lineTo(W, slicePy); octx.stroke();
+  octx.restore();
+
+  const cpx = (c.re - mView.reMin) / (mView.reMax - mView.reMin) * W;
+  const cpy = (mView.imMax - c.im)  / (mView.imMax - mView.imMin) * H;
+  octx.save();
+  octx.strokeStyle = 'rgba(255,255,255,0.7)';
+  octx.lineWidth = 1;
+  octx.setLineDash([3,3]);
+  octx.beginPath(); octx.moveTo(cpx, 0); octx.lineTo(cpx, H); octx.stroke();
+  octx.beginPath(); octx.moveTo(0, cpy); octx.lineTo(W, cpy); octx.stroke();
+  octx.setLineDash([]);
+  octx.beginPath(); octx.arc(cpx, cpy, 4, 0, Math.PI*2);
+  octx.fillStyle = '#fff'; octx.fill();
+  octx.restore();
+}
+
+// --- Dirty flags & scheduled render ---
+let mDirty = true, jDirty = true, sDirty = true;
+let pending = false;
+
+function scheduleRender() {
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    if (mDirty) { render2D(mc, mctx, mView, true); mDirty = false; }
+    drawMandelbrotOverlays();
+    if (jDirty) { render2D(jc, jctx, jView, false); jDirty = false; }
+    if (sDirty) { renderSlice(); sDirty = false; }
+  });
+}
+
+// --- Coordinate helpers ---
+function toComplex(canvas, view, e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    re: view.reMin + ((e.clientX-rect.left) / canvas.offsetWidth)  * (view.reMax-view.reMin),
+    im: view.imMax - ((e.clientY-rect.top)  / canvas.offsetHeight) * (view.imMax-view.imMin),
+  };
+}
+
+function updateCDisplay() {
+  const sign = c.im >= 0 ? '+' : '−';
+  document.getElementById('cDisplay').textContent =
+    `c = ${c.re.toFixed(4)} ${sign} ${Math.abs(c.im).toFixed(4)}j`;
+  document.getElementById('juliaLabel').textContent =
+    `Julia set · c = ${c.re.toFixed(3)} ${sign === '+' ? '+' : '−'} ${Math.abs(c.im).toFixed(3)}j`;
+}
+
+// --- Mouse: Mandelbrot ---
+let mDrag = false, jDrag = false, dragStart = null;
+
+mc.addEventListener('mousemove', e => {
+  if (mDrag) {
+    const pos = toComplex(mc, mView, e);
+    const dRe = pos.re - dragStart.re, dIm = pos.im - dragStart.im;
+    mView = { reMin:mView.reMin-dRe, reMax:mView.reMax-dRe, imMin:mView.imMin-dIm, imMax:mView.imMax-dIm };
+    dragStart = toComplex(mc, mView, e);
+    mDirty = true; sDirty = true;
+    scheduleRender(); return;
+  }
+  c = toComplex(mc, mView, e);
+  updateCDisplay();
+  // Redraw overlays + update Julia + update slice
+  jDirty = true; sDirty = true;
+  scheduleRender();
+});
+
+mc.addEventListener('mousedown', e => {
+  mDrag = true; dragStart = toComplex(mc, mView, e);
+  mc.style.cursor = 'grabbing';
+});
+mc.addEventListener('mouseup',    () => { mDrag = false; mc.style.cursor = 'crosshair'; });
+mc.addEventListener('mouseleave', () => { mDrag = false; });
+
+// --- Mouse: Julia ---
+jc.addEventListener('mousedown', e => {
+  jDrag = true; dragStart = toComplex(jc, jView, e);
+  jc.style.cursor = 'grabbing';
+});
+jc.addEventListener('mousemove', e => {
+  if (!jDrag) return;
+  const pos = toComplex(jc, jView, e);
+  const dRe = pos.re - dragStart.re, dIm = pos.im - dragStart.im;
+  jView = { reMin:jView.reMin-dRe, reMax:jView.reMax-dRe, imMin:jView.imMin-dIm, imMax:jView.imMax-dIm };
+  dragStart = toComplex(jc, jView, e);
+  jDirty = true; scheduleRender();
+});
+jc.addEventListener('mouseup',    () => { jDrag = false; jc.style.cursor = 'crosshair'; });
+jc.addEventListener('mouseleave', () => { jDrag = false; });
+
+// --- Zoom ---
+function zoomView(view, canvas, e, factor) {
+  const rect = canvas.getBoundingClientRect();
+  const re = view.reMin + ((e.clientX-rect.left)/canvas.offsetWidth)  * (view.reMax-view.reMin);
+  const im = view.imMax - ((e.clientY-rect.top) /canvas.offsetHeight) * (view.imMax-view.imMin);
+  return {
+    reMin: re+(view.reMin-re)*factor, reMax: re+(view.reMax-re)*factor,
+    imMin: im+(view.imMin-im)*factor, imMax: im+(view.imMax-im)*factor,
+  };
+}
+mc.addEventListener('wheel', e => {
+  e.preventDefault();
+  mView = zoomView(mView, mc, e, Math.pow(1.001, e.deltaY));
+  mDirty = true; sDirty = true; scheduleRender();
+}, { passive: false });
+jc.addEventListener('wheel', e => {
+  e.preventDefault();
+  jView = zoomView(jView, jc, e, Math.pow(1.001, e.deltaY));
+  jDirty = true; scheduleRender();
+}, { passive: false });
+
+// --- Resize ---
+function resize() {
+  mc.width  = mc.offsetWidth;   mc.height  = mc.offsetHeight;
+  jc.width  = jc.offsetWidth;   jc.height  = jc.offsetHeight;
+  sc.width  = sc.offsetWidth;   sc.height  = sc.offsetHeight;
+  ov.width  = mc.offsetWidth;   ov.height  = mc.offsetHeight;
+  mDirty = true; jDirty = true; sDirty = true;
+  scheduleRender();
+}
+
+window.addEventListener('resize', resize);
+updateCDisplay();
+resize();
+</script>
+</body>
+</html>
