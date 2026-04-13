@@ -267,20 +267,33 @@ function zoomView(view, canvas, e, factor) {
 }
 mc.addEventListener('wheel', e => {
   e.preventDefault();
-  mView = zoomView(mView, mc, e, Math.pow(1.001, e.deltaY));
+  mView = fixAspect(zoomView(mView, mc, e, Math.pow(1.001, e.deltaY)), mc.offsetWidth, mc.offsetHeight);
   mDirty = true; scheduleRender();
 }, { passive: false });
 jc.addEventListener('wheel', e => {
   e.preventDefault();
-  jView = zoomView(jView, jc, e, Math.pow(1.001, e.deltaY));
+  jView = fixAspect(zoomView(jView, jc, e, Math.pow(1.001, e.deltaY)), jc.offsetWidth, jc.offsetHeight);
   jDirty = true; scheduleRender();
 }, { passive: false });
 
 // --- Resize ---
+function fixAspect(view, W, H) {
+  const reCenter = (view.reMin + view.reMax) / 2;
+  const imCenter = (view.imMin + view.imMax) / 2;
+  const reRange  = view.reMax - view.reMin;
+  const imRange  = reRange * (H / W);
+  return {
+    reMin: reCenter - reRange / 2, reMax: reCenter + reRange / 2,
+    imMin: imCenter - imRange / 2, imMax: imCenter + imRange / 2,
+  };
+}
+
 function resize() {
   mc.width  = mc.offsetWidth;   mc.height  = mc.offsetHeight;
   jc.width  = jc.offsetWidth;   jc.height  = jc.offsetHeight;
   ov.width  = mc.offsetWidth;   ov.height  = mc.offsetHeight;
+  mView = fixAspect(mView, mc.offsetWidth, mc.offsetHeight);
+  jView = fixAspect(jView, jc.offsetWidth, jc.offsetHeight);
   mDirty = true; jDirty = true;
   scheduleRender();
 }
